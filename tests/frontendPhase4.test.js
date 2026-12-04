@@ -35,12 +35,13 @@ function get(path, auth) {
 }
 
 test("APIs da fase 4 respondem 401 sem sessão", async () => {
-  for (const path of ["/pedidos/pendentes", "/devolucoes/itens"]) assert.equal((await get(path)).status, 401);
+  for (const path of ["/pedidos/pendentes", "/pedidos/eventos", "/devolucoes/itens"]) assert.equal((await get(path)).status, 401);
 });
 
 test("usuário comum precisa da permissão de cada tela", async () => {
   allow = false;
   assert.equal((await get("/pedidos/pendentes", token())).status, 403);
+  assert.equal((await get("/pedidos/eventos", token())).status, 403);
   assert.equal((await get("/devolucoes/itens", token())).status, 403);
   allow = true;
   assert.equal((await get("/pedidos/pendentes", token())).status, 200);

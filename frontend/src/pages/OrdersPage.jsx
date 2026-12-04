@@ -106,6 +106,34 @@ export default function OrdersPage() {
   const pending = useResource(`/pedidos/pendentes?${query}`, revision), confirmed = useResource(`/pedidos/confirmados?${query}`, revision);
   const pendingCount = useResource("/pedidos/pendentescount", revision), counter = useResource("/pedidos/balcao", revision), delivery = useResource("/pedidos/entrega", revision), confirmedCount = useResource("/pedidos/total/confirmados", revision);
   const action = useAction();
+  useEffect(() => {
+    const updates = typeof EventSource === "undefined" ? null : new EventSource("/pedidos/eventos");
+    let refreshTimer;
+    function refreshOrders() {
+      if (refreshTimer) return;
+      refreshTimer = setTimeout(() => {
+        refreshTimer = undefined;
+        setRevision((current) => current + 1);
+      }, 250);
+    }
+    updates?.addEventListener("pedidos", refreshOrders);
+    window.addEventListener("focus", refreshOrders);
+    const fallback = setInterval(() => {
+      if (!document.hidden && (!updates || updates.readyState !== EventSource.OPEN)) refreshOrders();
+    }, 30_000);
+    return () => {
+      updates?.close();
+      window.removeEventListener("focus", refreshOrders);
+      clearTimeout(refreshTimer);
+      clearInterval(fallback);
+    };
+  }, []);
+
+  const selectedPending = selected.filter((id) => pending.data?.some((order) => order.pvcod === id));
+  useEffect(() => {
+    if (!detail || pending.loading || confirmed.loading || !pending.data || !confirmed.data) return;
+    if (![...pending.data, ...confirmed.data].some((order) => order.pvcod === detail.pvcod)) setDetail(null);
+  }, [detail, pending.loading, confirmed.loading, pending.data, confirmed.data]);
   function choosePreset(preset) {
     const dates = periodDates(preset);
     setFilter({ preset, start: dates.start, end: dates.end });
@@ -114,8 +142,8 @@ export default function OrdersPage() {
     setRevision((n) => n + 1); setSelected([]); if (close) setDetail(null);
   }
   async function cancelSelected() {
-    if (!selected.length || !window.confirm(`Cancelar ${selected.length} pedido(s) selecionado(s)?`)) return;
-    const ok = await action.run(() => apiRequest("/pedidos/cancelar", { method: "PUT", json: { pvcods: selected } }), "Pedidos cancelados.");
+    if (!selectedPending.length || !window.confirm(`Cancelar ${selectedPending.length} pedido(s) selecionado(s)?`)) return;
+    const ok = await action.run(() => apiRequest("/pedidos/cancelar", { method: "PUT", json: { pvcods: selectedPending } }), "Pedidos cancelados.");
     if (ok) refresh();
   }
   return <div className="page-stack">
@@ -131,8 +159,8 @@ export default function OrdersPage() {
       <button className="button">Aplicar período</button>
     </form></section>
     <section className="panel">
-      <div className="section-heading"><div className="tabs compact-tabs"><button className={tab === "pending" ? "active" : ""} onClick={() => setTab("pending")}>Pendentes</button><button className={tab === "confirmed" ? "active" : ""} onClick={() => setTab("confirmed")}>Confirmados</button></div>{tab === "pending" && <button className="button danger-outline" disabled={!selected.length || action.busy} onClick={cancelSelected}>Cancelar selecionados ({selected.length})</button>}</div>
-      {tab === "pending" ? <Resource resource={pending}>{(rows) => <OrdersTable rows={rows} status="pending" selected={selected} setSelected={setSelected} open={setDetail}/>}</Resource> : <Resource resource={confirmed}>{(rows) => <OrdersTable rows={rows} status="confirmed" selected={selected} setSelected={setSelected} open={setDetail}/>}</Resource>}
+      <div className="section-heading"><div className="tabs compact-tabs"><button className={tab === "pending" ? "active" : ""} onClick={() => setTab("pending")}>Pendentes</button><button className={tab === "confirmed" ? "active" : ""} onClick={() => setTab("confirmed")}>Confirmados</button></div>{tab === "pending" && <button className="button danger-outline" disabled={!selectedPending.length || action.busy} onClick={cancelSelected}>Cancelar selecionados ({selectedPending.length})</button>}</div>
+      {tab === "pending" ? <Resource resource={pending}>{(rows) => <OrdersTable rows={rows} status="pending" selected={selectedPending} setSelected={setSelected} open={setDetail}/>}</Resource> : <Resource resource={confirmed}>{(rows) => <OrdersTable rows={rows} status="confirmed" selected={selected} setSelected={setSelected} open={setDetail}/>}</Resource>}
     </section>
     {detail && <OrderDetail order={detail} onClose={() => setDetail(null)} onChange={refresh}/>} 
   </div>;

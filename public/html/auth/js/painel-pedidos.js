@@ -176,7 +176,9 @@ async function buscarUsuario() {
 
 // Carrega os totais de marcas, modelos, tipos e peças
 // função para atualizar os cards de totais (pode ser chamada após confirmar/cancelar)
+let totalsRequest = 0;
 async function atualizarTotaisPedidos() {
+  const requestId = ++totalsRequest;
   try {
     const [pedidos, pvBalcao, pvEntrega, pvConfirmados] = await Promise.all([
       fetch(`${BASE_URL}/pedidos/pendentescount`).then((r) => r.json()),
@@ -185,6 +187,7 @@ async function atualizarTotaisPedidos() {
       fetch(`${BASE_URL}/pedidos/total/confirmados`).then((r) => r.json()),
     ]);
 
+    if (requestId !== totalsRequest) return;
     const setText = (id, value) => {
       const el = document.getElementById(id);
       if (el) el.textContent = value;
@@ -704,7 +707,10 @@ function mostrarPopupMensagem(mensagem, onOk) {
 // PEDIDOS FINALIZADOS
 (function () {
   // função que faz fetch (adapte a URL / parâmetros conforme sua API)
+  let confirmedRequest = 0, pendingRequest = 0;
+  let appliedParams = {};
   async function fetchPedidosFinalizados(params = {}) {
+    const requestId = ++confirmedRequest;
     // Exemplo: endpoint que aceita dataInicio e dataFim no formato YYYY-MM-DD
     const qs = new URLSearchParams();
     if (params.dataInicio) qs.set("dataInicio", params.dataInicio);
@@ -719,7 +725,8 @@ function mostrarPopupMensagem(mensagem, onOk) {
       const data = await res.json();
 
       // Preencher tabela - adapte conforme o formato de 'data' da sua API
-      tabelaConfirmados.innerHTML = ""; // limpa
+      if (requestId !== confirmedRequest || !panelButton.isConnected) return;
+      tabelaConfirmados.innerHTML = "";
       if (tabelaConfirmadosMobile) tabelaConfirmadosMobile.innerHTML = "";
       if (Array.isArray(data) && data.length) {
         data.forEach((dado) => {
@@ -763,6 +770,7 @@ function mostrarPopupMensagem(mensagem, onOk) {
       }
     } catch (err) {
       console.error(err);
+      if (requestId !== confirmedRequest || !panelButton.isConnected) return;
       tabelaConfirmados.innerHTML = `<tr><td colspan="5">Erro ao carregar pedidos.</td></tr>`;
     }
   }
@@ -770,7 +778,8 @@ function mostrarPopupMensagem(mensagem, onOk) {
   // PEDIDOS PENDENTES
 
   // função que faz fetch (adapte a URL / parâmetros conforme sua API)
-  async function fetchPedidosPendentes(params = {}) {
+  async function fetchPedidosPendentes(params = {}, keepSelection = false) {
+    const requestId = ++pendingRequest;
     // Exemplo: endpoint que aceita dataInicio e dataFim no formato YYYY-MM-DD
     const qs = new URLSearchParams();
     if (params.dataInicio) qs.set("dataInicio", params.dataInicio);
@@ -785,10 +794,13 @@ function mostrarPopupMensagem(mensagem, onOk) {
       const data = await res.json();
 
       // Preencher tabela - adapte conforme o formato de 'data' da sua API
-      tabelaPendentes.innerHTML = ""; // limpa
+      if (requestId !== pendingRequest || !panelButton.isConnected) return;
+      const selectedIds = keepSelection
+        ? new Set(checkboxesSelecionaveis().filter((box) => box.checked).map((box) => box.dataset.pvcod))
+        : new Set();
+      tabelaPendentes.innerHTML = "";
       if (tabelaPendentesMobile) tabelaPendentesMobile.innerHTML = "";
       if (checkAllPendentes) checkAllPendentes.checked = false;
-      atualizarContadorSelecionados();
       if (Array.isArray(data) && data.length) {
         data.forEach((dado) => {
           const tr = document.createElement("tr");
@@ -830,30 +842,23 @@ function mostrarPopupMensagem(mensagem, onOk) {
           );
         }
       }
+      const visibleCheckboxes = checkboxesSelecionaveis();
+      for (const checkbox of visibleCheckboxes) checkbox.checked = selectedIds.has(checkbox.dataset.pvcod);
+      if (checkAllPendentes) checkAllPendentes.checked = visibleCheckboxes.length > 0 && visibleCheckboxes.every((box) => box.checked);
+      atualizarContadorSelecionados();
     } catch (err) {
       console.error(err);
+      if (requestId !== pendingRequest || !panelButton.isConnected) return;
       tabelaPendentes.innerHTML = `<tr><td colspan="5">Erro ao carregar pedidos.</td></tr>`;
     }
   }
   //Fim tabela
-  // Aplicar botão: monta params e chama fetch
-  btnAplicar.addEventListener("click", function () {
-    const inicio = inputInicio.value || null;
-    const fim = inputFim.value || null;
-
-    // Se select é 'todos' e não tem datas, chamar sem filtros
-    if (select.value === "todos" && !inicio && !fim) {
-      fetchPedidosFinalizados();
-      fetchPedidosPendentes();
-      return;
-    }
-
-    // Se uma das datas estiver preenchida sem a outra, você pode decidir:
-    // - forçar que ambas existam, ou
-    // - completar fim = inicio, etc. Aqui vamos permitir inicio ou fim individual.
-    fetchPedidosFinalizados({ dataInicio: inicio, dataFim: fim });
-    fetchPedidosPendentes({ dataInicio: inicio, dataFim: fim });
+  btnAplicar.addEventListener("click", () => {
+    appliedParams = { dataInicio: inputInicio.value, dataFim: inputFim.value };
+    fetchPedidosFinalizados(appliedParams);
+    fetchPedidosPendentes(appliedParams);
   });
+  btnLimpar.addEventListener("click", () => { appliedParams = {}; });
 
   // Selecão múltipla e cancelamento em lote de pedidos pendentes
   const checkAllPendentes = document.getElementById("checkAllPendentes");
@@ -934,4 +939,51 @@ function mostrarPopupMensagem(mensagem, onOk) {
   applyPreset("hoje");
   // e já carrega os pedidos dos últimos 7 dias automaticamente:
   btnAplicar.click();
+
+  let updates;
+  let updateTimer;
+  let fallback;
+  const panelButton = btnAplicar;
+  function reloadCurrentOrders() {
+    if (!panelButton.isConnected || updateTimer) return;
+    updateTimer = setTimeout(() => {
+      updateTimer = undefined;
+      if (!panelButton.isConnected) return;
+      fetchPedidosFinalizados(appliedParams);
+      fetchPedidosPendentes(appliedParams, true);
+      atualizarTotaisPedidos();
+    }, 250);
+  }
+  function startUpdates() {
+    if (fallback || !panelButton.isConnected) return;
+    if (typeof EventSource !== "undefined") {
+      updates = new EventSource("/pedidos/eventos");
+      updates.addEventListener("pedidos", reloadCurrentOrders);
+    }
+    window.addEventListener("focus", reloadCurrentOrders);
+    fallback = setInterval(() => {
+      if (!document.hidden && (!updates || updates.readyState !== EventSource.OPEN)) reloadCurrentOrders();
+    }, 30000);
+  }
+  function stopUpdates() {
+    updates?.close();
+    updates = undefined;
+    clearInterval(fallback);
+    fallback = undefined;
+    clearTimeout(updateTimer);
+    updateTimer = undefined;
+    window.removeEventListener("focus", reloadCurrentOrders);
+  }
+  function disposeUpdates() {
+    stopUpdates();
+    window.removeEventListener("pagehide", stopUpdates);
+    window.removeEventListener("pageshow", startUpdates);
+    document.removeEventListener("turbo:before-cache", disposeUpdates);
+    document.removeEventListener("turbo:before-render", disposeUpdates);
+  }
+  window.addEventListener("pagehide", stopUpdates);
+  window.addEventListener("pageshow", startUpdates);
+  document.addEventListener("turbo:before-cache", disposeUpdates);
+  document.addEventListener("turbo:before-render", disposeUpdates);
+  startUpdates();
 })();

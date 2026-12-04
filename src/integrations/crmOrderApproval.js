@@ -1,4 +1,5 @@
 const pool = require("../config/db");
+const { applyOrderCommand, readOrderSnapshot } = require("./crmOrderChanges");
 
 const INTERVAL_MS = 15_000;
 let running = false;
@@ -17,31 +18,8 @@ function config() {
 
 async function deliverOne(settings, row) {
   try {
-    const snapshot = await pool.query(
-      `SELECT COALESCE(pv.pvvl, 0)::text AS total_amount,
-              i.pviprocod::text AS product_code,
-              COALESCE(p.prodes, 'Peça ' || i.pviprocod::text) AS description,
-              c.cornome AS color_name,
-              COALESCE(i.pviqtde, 0)::text AS quantity,
-              COALESCE(i.pvivl, 0)::text AS unit_price,
-              ROUND(COALESCE(i.pviqtde, 0) * COALESCE(i.pvivl, 0), 4)::text AS line_total
-       FROM public.pv pv
-       LEFT JOIN public.pvi i ON i.pvipvcod = pv.pvcod
-       LEFT JOIN public.pro p ON p.procod = i.pviprocod
-       LEFT JOIN public.cores c ON c.corcod = i.pviprocorid
-       WHERE pv.pvcod = $1
-       ORDER BY i.pviprocod, i.pviprocorid`,
-      [row.pvcod]
-    );
-    if (snapshot.rows.length === 0) throw new Error('Pedido não encontrado para envio ao CRM');
-    const items = snapshot.rows.filter((item) => item.product_code !== null && Number(item.quantity) > 0)
-      .map((item) => ({
-        productCode: item.product_code,
-        description: item.color_name ? `${item.description} - ${item.color_name}` : item.description,
-        quantity: item.quantity,
-        unitPrice: item.unit_price,
-        lineTotal: item.line_total,
-      }));
+    const snapshot = await readOrderSnapshot(pool, row.pvcod);
+    if (!snapshot) throw new Error("Pedido não encontrado para envio ao CRM");
     const response = await fetch(settings.url, {
       method: "POST",
       headers: {
@@ -51,8 +29,7 @@ async function deliverOne(settings, row) {
       body: JSON.stringify({
         externalOrderId: String(row.pvcod),
         approvedAt: row.approved_at.toISOString(),
-        items,
-        totalAmount: snapshot.rows[0].total_amount,
+        ...snapshot,
       }),
       signal: AbortSignal.timeout(10_000),
     });
@@ -60,8 +37,8 @@ async function deliverOne(settings, row) {
     await pool.query(
       `UPDATE public.crm_order_approval_outbox
        SET delivered_at = now(), last_error = NULL
-       WHERE pvcod = $1 AND delivered_at IS NULL`,
-      [row.pvcod]
+       WHERE pvcod = $1 AND revision = $2 AND delivered_at IS NULL`,
+      [row.pvcod, snapshot.revision]
     );
   } catch (error) {
     const nextAttempts = row.attempts + 1;
@@ -72,8 +49,8 @@ async function deliverOne(settings, row) {
        SET attempts = attempts + 1,
            next_attempt_at = now() + ($2 * interval '1 second'),
            last_error = $3
-       WHERE pvcod = $1 AND delivered_at IS NULL`,
-      [row.pvcod, retrySeconds, message]
+       WHERE pvcod = $1 AND revision = $4 AND delivered_at IS NULL`,
+      [row.pvcod, retrySeconds, message, row.revision]
     );
   }
 }
@@ -85,7 +62,7 @@ async function dispatchApprovals() {
   running = true;
   try {
     const result = await pool.query(
-      `SELECT pvcod, approved_at, attempts
+      `SELECT pvcod, approved_at, attempts, revision
        FROM public.crm_order_approval_outbox
        WHERE delivered_at IS NULL AND next_attempt_at <= now()
        ORDER BY next_attempt_at, pvcod LIMIT 20`
@@ -96,10 +73,48 @@ async function dispatchApprovals() {
   }
 }
 
+async function dispatchCommands() {
+  const settings = config();
+  if (!settings) return;
+  const headers = { authorization: `Bearer ${settings.secret}`, "content-type": "application/json" };
+  const url = new URL("commands", settings.url);
+  const response = await fetch(url, { headers, signal: AbortSignal.timeout(10_000) });
+  if (response.status === 404) return;
+  if (!response.ok) throw new Error(`CRM respondeu HTTP ${response.status}`);
+  for (const command of await response.json()) {
+    try {
+      const result = await applyOrderCommand(command);
+      const destination = new URL(`commands/${encodeURIComponent(command.id)}/result`, settings.url);
+      const ack = await fetch(destination, {
+        method: "POST", headers, body: JSON.stringify(result), signal: AbortSignal.timeout(10_000),
+      });
+      if (!ack.ok) throw new Error(`CRM respondeu HTTP ${ack.status}`);
+    } catch (error) {
+      console.error("Falha ao sincronizar operação de pedido:", error.message);
+    }
+  }
+}
+
+let syncing = false;
+
+async function syncOrders() {
+  if (syncing) return;
+  syncing = true;
+  try {
+    await dispatchCommands();
+  } finally {
+    try {
+      await dispatchApprovals();
+    } finally {
+      syncing = false;
+    }
+  }
+}
+
 function startCrmOrderApprovalDispatch() {
   const timer = setInterval(() => {
-    dispatchApprovals().catch((error) => {
-      console.error("Falha ao processar fila de aprovações do CRM:", error.message);
+    syncOrders().catch((error) => {
+      console.error("Falha ao sincronizar pedidos com o CRM:", error.message);
     });
   }, INTERVAL_MS);
   timer.unref();

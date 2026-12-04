@@ -112,7 +112,12 @@ export function createTestApi({
     if (/^\/pedido\/detalhe\/\d+$/.test(url.pathname)) return ok([{ pvcod: 21, pviprocod: 1, prodes: "Tela teste", pviqtde: 1, pvivl: 80, pviprocorid: 1, cornome: "Preto", pvobs: "Separar com cuidado" }]);
     if (/^\/pedidos\/confirmar\/\d+$/.test(url.pathname) && method === "PUT") { pendingOrders = []; return ok([{ pvcod: 21, pvconfirmado: "S" }]); }
     if (/^\/pedidos\/confirmados\/\d+\/itens$/.test(url.pathname) && method === "PUT") return ok({ total: 125 });
-    if (/^\/pedidos\/cancelar\/\d+$/.test(url.pathname) && method === "PUT") { pendingOrders = pendingOrders.filter((p) => p.pvcod !== Number(url.pathname.split("/").at(-1))); return ok([]); }
+    if (/^\/pedidos\/cancelar\/\d+$/.test(url.pathname) && method === "PUT") {
+      const id = Number(url.pathname.split("/").at(-1));
+      pendingOrders = pendingOrders.filter((order) => order.pvcod !== id);
+      confirmedOrders = confirmedOrders.filter((order) => order.pvcod !== id);
+      return ok([]);
+    }
     if (url.pathname === "/pedidos/cancelar" && method === "PUT") { pendingOrders = pendingOrders.filter((p) => !body.pvcods.includes(p.pvcod)); return ok([]); }
     if (url.pathname === "/devolucoes/itens") return ok(soldItems);
     if (url.pathname === "/devolucoes/historico") return ok(returns);
