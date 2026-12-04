@@ -3,6 +3,7 @@ const router = express.Router();
 const pedidosController = require("../controllers/pedidosController");
 const autenticarToken = require("../middlewares/middlewares");
 const requireTela = require("../middlewares/telaMiddleware");
+const { streamOrderUpdates } = require("../integrations/orderUpdates");
 
 router.get("/pedidos/sequencia", pedidosController.sequencia);
 // Stock decrement happens only on order confirmation via database trigger (atualizar_saldo)
@@ -35,6 +36,7 @@ router.use(
   ],
   requireTela("pedidos", { api: true }),
 );
+router.get("/pedidos/eventos", requireTela("pedidos", { api: true }), streamOrderUpdates);
 router.get("/pedidos/listar", autenticarToken, pedidosController.listarPv);
 router.get(
   "/pedidos/pendentescount",

@@ -389,6 +389,65 @@ async function atualizarDB() {
       );
     `);
 
+
+    await pool.query(`
+      ALTER TABLE public.pv ADD COLUMN IF NOT EXISTS crm_revision integer NOT NULL DEFAULT 0;
+      ALTER TABLE public.crm_order_approval_outbox ADD COLUMN IF NOT EXISTS revision integer NOT NULL DEFAULT 0;
+
+      CREATE TABLE IF NOT EXISTS public.crm_order_command_results (
+        command_id uuid PRIMARY KEY,
+        result jsonb NOT NULL
+      );
+
+      CREATE OR REPLACE FUNCTION public.crm_order_cancellation_revision() RETURNS trigger
+      LANGUAGE plpgsql AS $crm_sync$
+      BEGIN
+        IF OLD.pvsta IS DISTINCT FROM 'X' AND NEW.pvsta = 'X' AND NEW.pvconfirmado = 'S' THEN
+          NEW.crm_revision := OLD.crm_revision + 1;
+        END IF;
+        RETURN NEW;
+      END;
+      $crm_sync$;
+
+      CREATE OR REPLACE FUNCTION public.crm_order_queue_change() RETURNS trigger
+      LANGUAGE plpgsql AS $crm_sync$
+      BEGIN
+        UPDATE public.crm_order_approval_outbox
+        SET revision = NEW.crm_revision, delivered_at = NULL, next_attempt_at = now(),
+            attempts = 0, last_error = NULL
+        WHERE pvcod = NEW.pvcod;
+        RETURN NEW;
+      END;
+      $crm_sync$;
+
+      DROP TRIGGER IF EXISTS t_crm_order_cancellation_revision ON public.pv;
+      CREATE TRIGGER t_crm_order_cancellation_revision BEFORE UPDATE OF pvsta ON public.pv
+        FOR EACH ROW EXECUTE PROCEDURE public.crm_order_cancellation_revision();
+
+      DROP TRIGGER IF EXISTS t_crm_order_queue_change ON public.pv;
+      CREATE TRIGGER t_crm_order_queue_change AFTER UPDATE OF pvsta, crm_revision ON public.pv
+        FOR EACH ROW WHEN (OLD.crm_revision IS DISTINCT FROM NEW.crm_revision)
+        EXECUTE PROCEDURE public.crm_order_queue_change();
+    `);
+
+    await pool.query(`
+      CREATE OR REPLACE FUNCTION public.notificar_pedidos_atualizados() RETURNS trigger
+      LANGUAGE plpgsql AS $pedidos$
+      BEGIN
+        PERFORM pg_notify('pedidos_updated', '');
+        RETURN NULL;
+      END;
+      $pedidos$;
+      DROP TRIGGER IF EXISTS t_notificar_pedidos_atualizados ON public.pv;
+      CREATE TRIGGER t_notificar_pedidos_atualizados
+        AFTER INSERT OR UPDATE OR DELETE ON public.pv
+        FOR EACH STATEMENT EXECUTE PROCEDURE public.notificar_pedidos_atualizados();
+      DROP TRIGGER IF EXISTS t_notificar_itens_pedido_atualizados ON public.pvi;
+      CREATE TRIGGER t_notificar_itens_pedido_atualizados
+        AFTER INSERT OR UPDATE OR DELETE ON public.pvi
+        FOR EACH STATEMENT EXECUTE PROCEDURE public.notificar_pedidos_atualizados();
+    `);
+
     // Devolucoes sao registradas separadamente para preservar a venda
     // original e permitir devolucoes parciais com rastreabilidade.
     await pool.query(`

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import App from "../src/App.jsx";
@@ -32,6 +32,37 @@ describe("fase 4 · pedidos e devoluções", () => {
     await user.click(screen.getByRole("checkbox", { name: "Selecionar pedido 21" }));
     await user.click(screen.getByRole("button", { name: "Cancelar selecionados (1)" }));
     expect(api.calls.some((call) => call.path === "/pedidos/cancelar" && call.body.pvcods[0] === 21)).toBe(true);
+  });
+
+  it("remove um pedido cancelado externamente e atualiza o total sem recarregar a página", async () => {
+    let updates;
+    class TestEventSource extends EventTarget {
+      static OPEN = 1;
+      readyState = 1;
+      close = vi.fn();
+      constructor(path) { super(); this.path = path; updates = this; }
+    }
+    vi.stubGlobal("EventSource", TestEventSource);
+    const { api, user } = setup("/pedidos");
+    await user.click(await screen.findByRole("button", { name: "Confirmados" }));
+    await screen.findByText("#20");
+    await user.click(screen.getByRole("button", { name: "Ver detalhes" }));
+    await screen.findByRole("dialog", { name: "Pedido #20" });
+
+    expect(updates.path).toBe("/pedidos/eventos");
+    await api.fetch("/pedidos/cancelar/20", { method: "PUT", body: "{}" });
+    updates.dispatchEvent(new Event("pedidos"));
+    await waitFor(() => {
+      expect(screen.queryByText("#20")).toBeNull();
+      expect(screen.queryByRole("dialog", { name: "Pedido #20" })).toBeNull();
+      const total = screen.getByText("Confirmados", { selector: "p" }).parentElement;
+      expect(within(total).getByText("0")).toBeTruthy();
+    });
+    expect(screen.getByText("Nenhum pedido encontrado neste período.")).toBeTruthy();
+
+    await user.click(screen.getByRole("link", { name: "Devoluções", exact: true }));
+    await screen.findByRole("heading", { name: "Devoluções" });
+    expect(updates.close).toHaveBeenCalledOnce();
   });
 
   it("registra devolução com reposição de estoque", async () => {

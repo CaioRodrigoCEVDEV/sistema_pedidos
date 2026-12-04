@@ -20,11 +20,11 @@ test("envia aprovação com a credencial da loja e marca a saída como entregue"
     pool.query = async (sql, params) => {
       queries.push({ sql, params });
       if (sql.includes("FROM public.crm_order_approval_outbox")) {
-        return { rows: [{ pvcod: 123, approved_at: new Date("2026-11-05T12:00:00Z"), attempts: 0 }] };
+        return { rows: [{ pvcod: 123, approved_at: new Date("2026-11-05T12:00:00Z"), attempts: 0, revision: 4 }] };
       }
       if (sql.includes("FROM public.pv pv")) {
         assert.deepEqual(params, [123]);
-        return { rows: [{ total_amount: "50.0000", product_code: "10", description: "Peça A", color_name: "Azul",
+        return { rows: [{ crm_revision: 4, pvsta: "A", total_amount: "50.0000", product_code: "10", color_code: "7", description: "Peça A", color_name: "Azul",
           quantity: "2.0000", unit_price: "25.0000", line_total: "50.0000" }] };
       }
       return { rows: [] };
@@ -42,10 +42,12 @@ test("envia aprovação com a credencial da loja e marca a saída como entregue"
     assert.deepEqual(JSON.parse(calls[0].options.body), {
       externalOrderId: "123",
       approvedAt: "2026-11-05T12:00:00.000Z",
-      items: [{ productCode: "10", description: "Peça A - Azul", quantity: "2.0000", unitPrice: "25.0000", lineTotal: "50.0000" }],
+      revision: 4, cancelled: false,
+      items: [{ productCode: "10", colorCode: "7", description: "Peça A - Azul", quantity: "2.0000", unitPrice: "25.0000", lineTotal: "50.0000" }],
       totalAmount: "50.0000",
     });
     assert.match(queries.at(-1).sql, /SET delivered_at = now\(\)/);
+    assert.deepEqual(queries.at(-1).params, [123, 4]);
   } finally {
     pool.query = previous.query;
     global.fetch = previous.fetch;
