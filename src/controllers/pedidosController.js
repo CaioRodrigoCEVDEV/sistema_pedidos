@@ -331,18 +331,32 @@ exports.listarTotalPvConfirmadosNow = async (req, res) => {
   }
 };
 
-exports.listarPvConfirmados = async (req, res) => {
+async function listarPedidosPorSituacao(req, res, confirmado) {
   const usucod = req.token.usucod;
   const usuadm = req.token.usuadm;
-  let { dataInicio, dataFim } = req.query || {};
+  const { dataInicio, dataFim, q } = req.query || {};
+  const params = [usuadm, usucod, confirmado];
+  const busca = typeof q === "string" ? q.trim() : "";
+  const numero = /^#?\s*(\d+)$/.exec(busca);
+  let filtro;
 
-  if (!dataInicio) dataInicio = "1900-01-01";
-  if (!dataFim) dataFim = "2999-12-31";
+  if (numero) {
+    const codigo = Number(numero[1]);
+    params.push(codigo <= 2147483647 ? codigo : null);
+    filtro = "AND pv.pvcod = $4";
+  } else if (busca) {
+    params.push(`%${busca.replace(/[!%_]/g, "!$&")}%`);
+    filtro = "AND usu.usunome ILIKE $4 ESCAPE '!'";
+  } else {
+    params.push(dataInicio || "1900-01-01", dataFim || "2999-12-31");
+    filtro = "AND pv.pvdtcad BETWEEN $4 AND $5";
+  }
 
   try {
     const result = await pool.query(
       ` SELECT 
         pv.pvcod,
+        TO_CHAR(pv.pvdtcad, 'YYYY-MM-DD') AS pvdtcad,
         COALESCE(SUM(COALESCE(pvi.pviqtde, 0) * COALESCE(pvi.pvivl, 0)), 0) AS pvvl,
         pv.pvobs,
         pv.pvcanal,
@@ -355,7 +369,7 @@ exports.listarPvConfirmados = async (req, res) => {
     FROM pv
     LEFT JOIN pvi ON pvipvcod = pvcod
     LEFT JOIN usu ON usu.usucod = pv.pvrcacod
-    WHERE pv.pvconfirmado = 'S'
+    WHERE pv.pvconfirmado = $3
     AND (
           -- se for admin, vê tudo
           ($1 = 'S')
@@ -364,9 +378,10 @@ exports.listarPvConfirmados = async (req, res) => {
         )
     AND pv.pvsta = 'A'
     AND pviprocod IS NOT NULL
-    AND pv.pvdtcad BETWEEN $3 AND $4
+    ${filtro}
     GROUP BY 
     pv.pvcod,
+    pv.pvdtcad,
     pv.pvobs,
     pv.pvcanal,
     pv.pvconfirmado,
@@ -377,69 +392,17 @@ exports.listarPvConfirmados = async (req, res) => {
     ORDER BY pv.pvcod DESC;
       
         `,
-      [usuadm, usucod, dataInicio, dataFim]
+      params
     );
     res.status(200).json(result.rows);
   } catch (error) {
     console.error(error);
     res.status(500).json({ error: "Erro buscar pedidos" });
   }
-};
+}
 
-exports.listarPvPendentes = async (req, res) => {
-  const usucod = req.token.usucod;
-  const usuadm = req.token.usuadm;
-  let { dataInicio, dataFim } = req.query || {};
-
-  if (!dataInicio) dataInicio = "1900-01-01";
-  if (!dataFim) dataFim = "2999-12-31";
-
-  try {
-    const result = await pool.query(
-      ` SELECT 
-        pv.pvcod,
-        COALESCE(SUM(COALESCE(pvi.pviqtde, 0) * COALESCE(pvi.pvivl, 0)), 0) AS pvvl,
-        pv.pvobs,
-        pv.pvcanal,
-        pv.pvconfirmado,
-        pv.pvsta,
-        pvipvcod,
-        pv.pvrcacod,
-        COALESCE(SUM(COALESCE(pvi.pviqtde, 0) * COALESCE(pvi.pvivl, 0)), 0) AS pvvltotal,
-        usu.usunome
-    FROM pv
-    LEFT JOIN pvi ON pvipvcod = pvcod
-    LEFT JOIN usu ON usu.usucod = pv.pvrcacod
-    WHERE pv.pvconfirmado = 'N'
-    AND (
-          -- se for admin, vê tudo
-          ($1 = 'S')
-          -- caso contrário, só vê registros do usuário ou NULL
-          OR (pv.pvrcacod = $2 OR pv.pvrcacod IS NULL)
-        )
-    AND pv.pvsta = 'A'
-    AND pviprocod IS NOT NULL
-    AND pv.pvdtcad BETWEEN $3 AND $4
-    GROUP BY 
-    pv.pvcod,
-    pv.pvobs,
-    pv.pvcanal,
-    pv.pvconfirmado,
-    pv.pvsta,
-    pvipvcod,
-    pv.pvrcacod,
-    usu.usunome
-    ORDER BY pv.pvcod DESC;
-      
-        `,
-      [usuadm, usucod, dataInicio, dataFim]
-    );
-    res.status(200).json(result.rows);
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: "Erro buscar pedidos" });
-  }
-};
+exports.listarPvConfirmados = (req, res) => listarPedidosPorSituacao(req, res, "S");
+exports.listarPvPendentes = (req, res) => listarPedidosPorSituacao(req, res, "N");
 
 exports.confirmarPedido = async (req, res) => {
   const pvcod = req.params.pvcod;
@@ -646,6 +609,7 @@ exports.listarPedidosPendentesDetalhe = async (req, res) => {
     const result = await pool.query(
       `select 
        pvcod,
+       TO_CHAR(pv.pvdtcad, 'YYYY-MM-DD') AS pvdtcad,
        prodes,
        pvvl,
        pviprocod,

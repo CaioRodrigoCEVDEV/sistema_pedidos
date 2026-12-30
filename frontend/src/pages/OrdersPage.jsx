@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { apiRequest } from "../api/client.js";
 import { Field, Modal, Resource, Status, useAction } from "../components/UI.jsx";
 import { useResource } from "../hooks/useResource.js";
-import { money, periodDates } from "../lib/format.js";
+import { date, money, periodDates } from "../lib/format.js";
 
 function countValue(resource) {
   return Number(resource.data?.[0]?.count || 0);
@@ -10,6 +10,7 @@ function countValue(resource) {
 
 function OrderDetail({ order, onClose, onChange }) {
   const resource = useResource(`/pedido/detalhe/${order.pvcod}`);
+  const orderDate = order.pvdtcad || resource.data?.[0]?.pvdtcad;
   const action = useAction();
   const [quantities, setQuantities] = useState({});
   useEffect(() => {
@@ -53,6 +54,7 @@ function OrderDetail({ order, onClose, onChange }) {
             </Status>
             <span>{order.pvcanal || "Canal não informado"}</span>
             <span>{order.usunome || "Sem vendedor"}</span>
+            <span>{orderDate ? <>Feito em <time dateTime={orderDate}>{date(orderDate)}</time></> : "Data do pedido indisponível"}</span>
           </div>
           {items.length ? <div className="table-scroll"><table className="operations-table">
             <thead><tr><th>Peça</th><th>Cor</th><th>Quantidade</th><th>Unitário</th><th>Subtotal</th></tr></thead>
@@ -81,8 +83,8 @@ function OrderDetail({ order, onClose, onChange }) {
   );
 }
 
-function OrdersTable({ rows, status, selected, setSelected, open }) {
-  if (!rows.length) return <p className="empty-state">Nenhum pedido encontrado neste período.</p>;
+function OrdersTable({ rows, status, selected, setSelected, open, searching }) {
+  if (!rows.length) return <p className="empty-state">{searching ? "Nenhum pedido encontrado para esta busca." : "Nenhum pedido encontrado neste período."}</p>;
   return <div className="table-scroll"><table className="operations-table">
     <thead><tr>{status === "pending" && <th className="check-cell">Selecionar</th>}<th>Pedido</th><th>Canal</th><th>Vendedor</th><th>Valor</th><th>Ação</th></tr></thead>
     <tbody>{rows.map((order) => <tr key={order.pvcod}>
@@ -95,12 +97,15 @@ function OrdersTable({ rows, status, selected, setSelected, open }) {
 
 export default function OrdersPage() {
   const [revision, setRevision] = useState(0), [tab, setTab] = useState("pending"), [selected, setSelected] = useState([]), [detail, setDetail] = useState(null);
-  const [filter, setFilter] = useState({ preset: "todos", start: "", end: "" });
-  const [applied, setApplied] = useState({ start: "", end: "" });
+  const [filter, setFilter] = useState({ preset: "todos", start: "", end: "", search: "" });
+  const [applied, setApplied] = useState({ start: "", end: "", search: "" });
+  const search = filter.search.trim();
+  const customDates = !search && filter.preset === "personalizado";
   const query = useMemo(() => {
     const params = new URLSearchParams();
     if (applied.start) params.set("dataInicio", applied.start);
     if (applied.end) params.set("dataFim", applied.end);
+    if (applied.search) params.set("q", applied.search);
     return params.toString();
   }, [applied]);
   const pending = useResource(`/pedidos/pendentes?${query}`, revision), confirmed = useResource(`/pedidos/confirmados?${query}`, revision);
@@ -135,8 +140,12 @@ export default function OrdersPage() {
     if (![...pending.data, ...confirmed.data].some((order) => order.pvcod === detail.pvcod)) setDetail(null);
   }, [detail, pending.loading, confirmed.loading, pending.data, confirmed.data]);
   function choosePreset(preset) {
-    const dates = periodDates(preset);
-    setFilter({ preset, start: dates.start, end: dates.end });
+    setFilter({ ...filter, preset, ...periodDates(preset) });
+  }
+  function applyFilters(event) {
+    event.preventDefault();
+    setSelected([]);
+    setApplied(search ? { search } : { start: filter.start, end: filter.end });
   }
   function refresh(close = false) {
     setRevision((n) => n + 1); setSelected([]); if (close) setDetail(null);
@@ -152,15 +161,20 @@ export default function OrdersPage() {
     <div className="kpi-grid">
       {[["Pendentes", countValue(pendingCount), "symbol-2", "…"], ["Balcão", countValue(counter), "symbol-0", "▤"], ["Entrega", countValue(delivery), "symbol-3", "↗"], ["Confirmados", countValue(confirmedCount), "symbol-1", "✓"]].map(([label, value, tone, icon]) => <article className="kpi" key={label}><span className={`kpi-symbol ${tone}`}>{icon}</span><div><p>{label}</p><strong>{value}</strong></div></article>)}
     </div>
-    <section className="panel"><form className="filter-bar" onSubmit={(e) => { e.preventDefault(); setApplied({ start: filter.start, end: filter.end }); }}>
-      <Field label="Período"><select value={filter.preset} onChange={(e) => choosePreset(e.target.value)}><option value="todos">Todos</option><option value="hoje">Hoje</option><option value="ult7">Últimos 7 dias</option><option value="ult30">Últimos 30 dias</option><option value="personalizado">Personalizado</option></select></Field>
-      <Field label="De" type="date" disabled={filter.preset !== "personalizado"} value={filter.start} onChange={(e) => setFilter({ ...filter, start: e.target.value })}/>
-      <Field label="Até" type="date" disabled={filter.preset !== "personalizado"} value={filter.end} onChange={(e) => setFilter({ ...filter, end: e.target.value })}/>
-      <button className="button">Aplicar período</button>
-    </form></section>
+    <section className="panel"><form className="filter-bar" onSubmit={applyFilters}>
+      <Field label="Nome do vendedor ou número do pedido" type="search" aria-describedby="order-search-scope" value={filter.search} onChange={(e) => setFilter({ ...filter, search: e.target.value })}/>
+      <Field label="Período"><select disabled={Boolean(search)} value={filter.preset} onChange={(e) => choosePreset(e.target.value)}><option value="todos">Todos</option><option value="hoje">Hoje</option><option value="ult7">Últimos 7 dias</option><option value="ult30">Últimos 30 dias</option><option value="personalizado">Personalizado</option></select></Field>
+      <Field label="De" type="date" disabled={!customDates} value={filter.start} onChange={(e) => setFilter({ ...filter, start: e.target.value })}/>
+      <Field label="Até" type="date" disabled={!customDates} value={filter.end} onChange={(e) => setFilter({ ...filter, end: e.target.value })}/>
+      <button className="button" type="submit">Buscar</button>
+    </form>
+    <small id="order-search-scope" className="muted">A busca por vendedor ou número abrange todas as datas.</small>
+    </section>
     <section className="panel">
       <div className="section-heading"><div className="tabs compact-tabs"><button className={tab === "pending" ? "active" : ""} onClick={() => setTab("pending")}>Pendentes</button><button className={tab === "confirmed" ? "active" : ""} onClick={() => setTab("confirmed")}>Confirmados</button></div>{tab === "pending" && <button className="button danger-outline" disabled={!selectedPending.length || action.busy} onClick={cancelSelected}>Cancelar selecionados ({selectedPending.length})</button>}</div>
-      {tab === "pending" ? <Resource resource={pending}>{(rows) => <OrdersTable rows={rows} status="pending" selected={selectedPending} setSelected={setSelected} open={setDetail}/>}</Resource> : <Resource resource={confirmed}>{(rows) => <OrdersTable rows={rows} status="confirmed" selected={selected} setSelected={setSelected} open={setDetail}/>}</Resource>}
+      <Resource resource={tab === "pending" ? pending : confirmed}>{(rows) => (
+        <OrdersTable rows={rows} status={tab} selected={selectedPending} setSelected={setSelected} open={setDetail} searching={Boolean(applied.search)}/>
+      )}</Resource>
     </section>
     {detail && <OrderDetail order={detail} onClose={() => setDetail(null)} onChange={refresh}/>} 
   </div>;

@@ -53,8 +53,8 @@ export function createTestApi({
       pvsta: "A",
     },
   ];
-  let pendingOrders = [{ pvcod: 21, pvvl: 80, pvcanal: "BALCAO", usunome: "Operador Teste", pvconfirmado: "N", pvsta: "A" }];
-  let confirmedOrders = [{ pvcod: 20, pvvl: 125, pvcanal: "ENTREGA", usunome: "Operador Teste", pvconfirmado: "S", pvsta: "A" }];
+  let pendingOrders = [{ pvcod: 21, pvdtcad: "2026-09-21", pvvl: 80, pvcanal: "BALCAO", usunome: "Ana Vendas", pvconfirmado: "N", pvsta: "A" }];
+  let confirmedOrders = [{ pvcod: 20, pvdtcad: "2026-09-20", pvvl: 125, pvcanal: "ENTREGA", usunome: "Bruno Vendas", pvconfirmado: "S", pvsta: "A" }];
   let soldItems = [{ pvcod: 20, pvdtcad: "2026-09-20", pvcanal: "ENTREGA", vendedor: "Operador Teste", procod: 1, prodes: "Tela teste", pviprocorid: 1, cornome: "Preto", valor_unitario: 125, quantidade_vendida: 2, quantidade_devolvida: 0, quantidade_disponivel: 2 }];
   let returns = [];
   let stockItems = [{ procod: 1, prodes: "Tela teste", marcasdes: "Marca A", moddes: "Modelo X", tipodes: "Tela", cordes: "Preto", qtde: 5, procorcorescod: 1 }];
@@ -103,8 +103,18 @@ export function createTestApi({
     if (url.pathname === "/pedidos/enviar" && method === "POST") return ok({ message: "Pedido criado", pvcod: body.pvcod, itens: body.cart });
     if (url.pathname === "/api/manutencao") return ok({ ativo: false });
     if (url.pathname === "/api/releases") return ok([]);
-    if (url.pathname === "/pedidos/pendentes") return ok(pendingOrders);
-    if (url.pathname === "/pedidos/confirmados") return ok(confirmedOrders);
+    if (url.pathname === "/pedidos/pendentes" || url.pathname === "/pedidos/confirmados") {
+      const rows = url.pathname === "/pedidos/pendentes" ? pendingOrders : confirmedOrders;
+      const query = url.searchParams.get("q");
+      if (!query) {
+        const start = url.searchParams.get("dataInicio") || "1900-01-01";
+        const end = url.searchParams.get("dataFim") || "2999-12-31";
+        return ok(rows.filter((order) => order.pvdtcad >= start && order.pvdtcad <= end));
+      }
+      return ok(rows.filter((order) => /^#?\d+$/.test(query)
+        ? order.pvcod === Number(query.replace(/^#/, ""))
+        : (order.usunome || "").toLowerCase().includes(query.toLowerCase())));
+    }
     if (url.pathname === "/pedidos/pendentescount") return ok([{ count: pendingOrders.length }]);
     if (url.pathname === "/pedidos/balcao") return ok([{ count: 1 }]);
     if (url.pathname === "/pedidos/entrega") return ok([{ count: 1 }]);

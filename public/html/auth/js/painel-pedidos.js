@@ -10,7 +10,8 @@ function toInputDate(d) {
 var select = document.getElementById("filtroPeriodoSelect");
 var inputInicio = document.getElementById("filtroDataInicio");
 var inputFim = document.getElementById("filtroDataFim");
-var btnAplicar = document.getElementById("btnAplicarFiltroPeriodo");
+var inputBusca = document.getElementById("filtroBuscaPedido");
+var formFiltro = document.getElementById("formFiltroPeriodo");
 var btnLimpar = document.getElementById("btnLimparFiltroPeriodo");
 var tabelaConfirmados = document.getElementById("corpoTabelaConfirmados"); // onde preencher
 var tabelaPendentes = document.getElementById("corpoTabela");
@@ -24,9 +25,11 @@ function setRange(startDate, endDate) {
   inputFim.value = endDate ? toInputDate(endDate) : "";
 }
 
-function enableDateInputs(enable) {
-  inputInicio.disabled = !enable;
-  inputFim.disabled = !enable;
+function atualizarControlesPeriodo() {
+  const buscando = Boolean(inputBusca.value.trim());
+  select.disabled = buscando;
+  inputInicio.disabled = buscando || select.value !== "personalizado";
+  inputFim.disabled = inputInicio.disabled;
 }
 
 function applyPreset(preset) {
@@ -54,24 +57,14 @@ function applyPreset(preset) {
   }
 
   setRange(start, end);
-  enableDateInputs(preset === "personalizado");
+  atualizarControlesPeriodo();
 }
 
 // on change do select
 select.addEventListener("change", function () {
   applyPreset(this.value);
 });
-
-// limpar botão
-btnLimpar.addEventListener("click", function () {
-  select.value = "todos";
-  applyPreset("todos");
-  // opcional: limpar tabela
-  tabelaConfirmados.innerHTML = "";
-  tabelaPendentes.innerHTML = "";
-  if (tabelaConfirmadosMobile) tabelaConfirmadosMobile.innerHTML = "";
-  if (tabelaPendentesMobile) tabelaPendentesMobile.innerHTML = "";
-});
+inputBusca.addEventListener("input", atualizarControlesPeriodo);
 
 // Fim filtro
 
@@ -80,6 +73,11 @@ function formatarMoeda(valor) {
     style: "currency",
     currency: "BRL",
   });
+}
+
+function formatarDataPedido(valor) {
+  const partes = /^(\d{4})-(\d{2})-(\d{2})$/.exec(valor || "");
+  return partes ? `${partes[3]}/${partes[2]}/${partes[1]}` : "";
 }
 
 // Escapa valores dinâmicos antes de injetar em HTML
@@ -100,6 +98,7 @@ function criarCardPedidoMobile(dado, status, comCheckbox) {
   const pvcod = dado.pvcod;
   const canal = escapeHtml(dado.pvcanal || "—");
   const vendedor = escapeHtml(dado.usunome || "Sem Vendedor");
+  const dataPedido = escapeHtml(dado.pvdtcad);
   const valor = formatarMoeda(dado.pvvl);
 
   const checkboxHtml = comCheckbox
@@ -108,10 +107,10 @@ function criarCardPedidoMobile(dado, status, comCheckbox) {
 
   const acaoHtml =
     status === "confirmados"
-      ? `<button type="button" class="button-color-4" onclick="abriDetalhePedido(${pvcod}, 'confirmados')">
+      ? `<button type="button" class="button-color-4" data-data-pedido="${dataPedido}" onclick="abriDetalhePedido(${pvcod}, 'confirmados', this.dataset.dataPedido)">
           <i class="fa-solid fa-eye"></i> Detalhes
         </button>`
-      : `<button type="button" class="button-color-3" onclick="abriDetalhePedido(${pvcod})">
+      : `<button type="button" class="button-color-3" data-data-pedido="${dataPedido}" onclick="abriDetalhePedido(${pvcod}, 'pendentes', this.dataset.dataPedido)">
           <i class="fa-solid fa-wrench"></i> Detalhes
         </button>`;
 
@@ -211,12 +210,13 @@ ouOnLoad(() => {
   //console.log(localStorage.getItem("usucod"));
 });
 
-async function abriDetalhePedido(pvcod, status = "pendentes") {
+async function abriDetalhePedido(pvcod, status = "pendentes", dataCriacao) {
   try {
     // tenta buscar detalhes do pedido (ajuste endpoint se necessário)
     const res = await fetch(`${BASE_URL}/pedido/detalhe/${pvcod}`);
     const data = await res.json();
     const pedido = data.pedido || data || {};
+    const dataPedido = formatarDataPedido(dataCriacao || pedido[0]?.pvdtcad);
 
     // cria modal se não existir
     let modalEl = document.getElementById("pedidoDetalheModal");
@@ -298,6 +298,7 @@ async function abriDetalhePedido(pvcod, status = "pendentes") {
     );
 
     const conteudoHtml = `
+      <p class="mb-3">${dataPedido ? `Feito em <strong>${dataPedido}</strong>` : "Data do pedido indisponível"}</p>
       <div class="table-responsive">
         <table class="table table-sm ou-detail-table">
           <thead>
@@ -706,26 +707,34 @@ function mostrarPopupMensagem(mensagem, onOk) {
 //inicio tabela
 // PEDIDOS FINALIZADOS
 (function () {
-  // função que faz fetch (adapte a URL / parâmetros conforme sua API)
+  const panel = formFiltro;
   let confirmedRequest = 0, pendingRequest = 0;
   let appliedParams = {};
-  async function fetchPedidosFinalizados(params = {}) {
-    const requestId = ++confirmedRequest;
-    // Exemplo: endpoint que aceita dataInicio e dataFim no formato YYYY-MM-DD
+
+  function urlPedidos(situacao, params) {
     const qs = new URLSearchParams();
     if (params.dataInicio) qs.set("dataInicio", params.dataInicio);
     if (params.dataFim) qs.set("dataFim", params.dataFim);
+    if (params.q) qs.set("q", params.q);
+    return `${BASE_URL}/pedidos/${situacao}?${qs}`;
+  }
 
-    // Ajuste a URL para o seu endpoint real:
-    const url = `${BASE_URL}/pedidos/confirmados?` + qs.toString();
+  function exibirListaVazia(tabela, listaMobile, colunas, busca) {
+    const mensagem = busca ? "Confira o nome do vendedor ou o número do pedido." : "Ajuste o período para ver resultados.";
+    const estado = criarEstadoVazioMobile("bi-inbox", "Nenhum pedido encontrado", mensagem);
+    tabela.innerHTML = `<tr><td colspan="${colunas}" class="border-0">${estado}</td></tr>`;
+    if (listaMobile) listaMobile.innerHTML = estado;
+  }
 
+  async function fetchPedidosFinalizados(params) {
+    const requestId = ++confirmedRequest;
     try {
-      const res = await fetch(url, { credentials: "include" });
+      const res = await fetch(urlPedidos("confirmados", params), { credentials: "include" });
       if (!res.ok) throw new Error("Erro ao buscar pedidos: " + res.status);
       const data = await res.json();
 
       // Preencher tabela - adapte conforme o formato de 'data' da sua API
-      if (requestId !== confirmedRequest || !panelButton.isConnected) return;
+      if (requestId !== confirmedRequest || !panel.isConnected) return;
       tabelaConfirmados.innerHTML = "";
       if (tabelaConfirmadosMobile) tabelaConfirmadosMobile.innerHTML = "";
       if (Array.isArray(data) && data.length) {
@@ -742,9 +751,9 @@ function mostrarPopupMensagem(mensagem, onOk) {
           )}</td>
           <td class="text-center">
             <div class="d-flex justify-content-center align-items-center gap-2">
-              <button type="button" class="button-color-4" onclick="abriDetalhePedido(${
+              <button type="button" class="button-color-4" data-data-pedido="${escapeHtml(dado.pvdtcad)}" onclick="abriDetalhePedido(${
                 dado.pvcod
-              }, 'confirmados')">
+              }, 'confirmados', this.dataset.dataPedido)">
                 <i class="fa-solid fa-eye"></i>
               </button>
             </div>          
@@ -758,43 +767,26 @@ function mostrarPopupMensagem(mensagem, onOk) {
           }
         });
       } else {
-        tabelaConfirmados.innerHTML =
-          '<tr><td colspan="5" class="border-0"><div class="ou-empty"><span class="ou-empty__icon"><i class="bi bi-inbox"></i></span><span class="ou-empty__title">Nenhum pedido encontrado</span><span class="ou-empty__text">Ajuste o período para ver resultados.</span></div></td></tr>';
-        if (tabelaConfirmadosMobile) {
-          tabelaConfirmadosMobile.innerHTML = criarEstadoVazioMobile(
-            "bi-inbox",
-            "Nenhum pedido encontrado",
-            "Ajuste o período para ver resultados."
-          );
-        }
+        exibirListaVazia(tabelaConfirmados, tabelaConfirmadosMobile, 5, params.q);
       }
     } catch (err) {
       console.error(err);
-      if (requestId !== confirmedRequest || !panelButton.isConnected) return;
+      if (requestId !== confirmedRequest || !panel.isConnected) return;
       tabelaConfirmados.innerHTML = `<tr><td colspan="5">Erro ao carregar pedidos.</td></tr>`;
     }
   }
 
   // PEDIDOS PENDENTES
 
-  // função que faz fetch (adapte a URL / parâmetros conforme sua API)
-  async function fetchPedidosPendentes(params = {}, keepSelection = false) {
+  async function fetchPedidosPendentes(params, keepSelection = false) {
     const requestId = ++pendingRequest;
-    // Exemplo: endpoint que aceita dataInicio e dataFim no formato YYYY-MM-DD
-    const qs = new URLSearchParams();
-    if (params.dataInicio) qs.set("dataInicio", params.dataInicio);
-    if (params.dataFim) qs.set("dataFim", params.dataFim);
-
-    // Ajuste a URL para o seu endpoint real:
-    const url = `${BASE_URL}/pedidos/pendentes?` + qs.toString();
-
     try {
-      const res = await fetch(url, { credentials: "include" });
+      const res = await fetch(urlPedidos("pendentes", params), { credentials: "include" });
       if (!res.ok) throw new Error("Erro ao buscar pedidos: " + res.status);
       const data = await res.json();
 
       // Preencher tabela - adapte conforme o formato de 'data' da sua API
-      if (requestId !== pendingRequest || !panelButton.isConnected) return;
+      if (requestId !== pendingRequest || !panel.isConnected) return;
       const selectedIds = keepSelection
         ? new Set(checkboxesSelecionaveis().filter((box) => box.checked).map((box) => box.dataset.pvcod))
         : new Set();
@@ -816,9 +808,9 @@ function mostrarPopupMensagem(mensagem, onOk) {
           <td class="text-center">${formatarMoeda(dado.pvvl)}</td>
           <td class="text-center">
             <div class="d-flex justify-content-center align-items-center gap-2">
-              <button type="button" class="button-color-3" onclick="abriDetalhePedido(${
+              <button type="button" class="button-color-3" data-data-pedido="${escapeHtml(dado.pvdtcad)}" onclick="abriDetalhePedido(${
                 dado.pvcod
-              })">
+              }, 'pendentes', this.dataset.dataPedido)">
                 <i class="fa-solid fa-wrench"></i>
               </button>
             </div>          
@@ -832,15 +824,7 @@ function mostrarPopupMensagem(mensagem, onOk) {
           }
         });
       } else {
-        tabelaPendentes.innerHTML =
-          '<tr><td colspan="6" class="border-0"><div class="ou-empty"><span class="ou-empty__icon"><i class="bi bi-inbox"></i></span><span class="ou-empty__title">Nenhum pedido encontrado</span><span class="ou-empty__text">Ajuste o período para ver resultados.</span></div></td></tr>';
-        if (tabelaPendentesMobile) {
-          tabelaPendentesMobile.innerHTML = criarEstadoVazioMobile(
-            "bi-inbox",
-            "Nenhum pedido encontrado",
-            "Ajuste o período para ver resultados."
-          );
-        }
+        exibirListaVazia(tabelaPendentes, tabelaPendentesMobile, 6, params.q);
       }
       const visibleCheckboxes = checkboxesSelecionaveis();
       for (const checkbox of visibleCheckboxes) checkbox.checked = selectedIds.has(checkbox.dataset.pvcod);
@@ -848,17 +832,27 @@ function mostrarPopupMensagem(mensagem, onOk) {
       atualizarContadorSelecionados();
     } catch (err) {
       console.error(err);
-      if (requestId !== pendingRequest || !panelButton.isConnected) return;
+      if (requestId !== pendingRequest || !panel.isConnected) return;
       tabelaPendentes.innerHTML = `<tr><td colspan="5">Erro ao carregar pedidos.</td></tr>`;
     }
   }
   //Fim tabela
-  btnAplicar.addEventListener("click", () => {
-    appliedParams = { dataInicio: inputInicio.value, dataFim: inputFim.value };
+  function aplicarFiltros() {
+    const q = inputBusca.value.trim();
+    appliedParams = q ? { q } : { dataInicio: inputInicio.value, dataFim: inputFim.value };
     fetchPedidosFinalizados(appliedParams);
     fetchPedidosPendentes(appliedParams);
+  }
+  panel.addEventListener("submit", (event) => {
+    event.preventDefault();
+    aplicarFiltros();
   });
-  btnLimpar.addEventListener("click", () => { appliedParams = {}; });
+  btnLimpar.addEventListener("click", () => {
+    inputBusca.value = "";
+    select.value = "todos";
+    applyPreset("todos");
+    aplicarFiltros();
+  });
 
   // Selecão múltipla e cancelamento em lote de pedidos pendentes
   const checkAllPendentes = document.getElementById("checkAllPendentes");
@@ -934,28 +928,25 @@ function mostrarPopupMensagem(mensagem, onOk) {
     });
   }
 
-  // inicializa com últimos 7 dias (opcional). Se preferir começar com 'todos', troque para 'todos'
   select.value = "hoje";
   applyPreset("hoje");
-  // e já carrega os pedidos dos últimos 7 dias automaticamente:
-  btnAplicar.click();
+  aplicarFiltros();
 
   let updates;
   let updateTimer;
   let fallback;
-  const panelButton = btnAplicar;
   function reloadCurrentOrders() {
-    if (!panelButton.isConnected || updateTimer) return;
+    if (!panel.isConnected || updateTimer) return;
     updateTimer = setTimeout(() => {
       updateTimer = undefined;
-      if (!panelButton.isConnected) return;
+      if (!panel.isConnected) return;
       fetchPedidosFinalizados(appliedParams);
       fetchPedidosPendentes(appliedParams, true);
       atualizarTotaisPedidos();
     }, 250);
   }
   function startUpdates() {
-    if (fallback || !panelButton.isConnected) return;
+    if (fallback || !panel.isConnected) return;
     if (typeof EventSource !== "undefined") {
       updates = new EventSource("/pedidos/eventos");
       updates.addEventListener("pedidos", reloadCurrentOrders);
