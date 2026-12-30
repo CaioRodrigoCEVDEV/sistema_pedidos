@@ -20,10 +20,43 @@ describe("fase 4 · pedidos e devoluções", () => {
     await screen.findByRole("heading", { name: "Pedidos" });
     await user.click(await screen.findByRole("button", { name: "Ver detalhes" }));
     const dialog = await screen.findByRole("dialog", { name: "Pedido #21" });
+    expect((await within(dialog).findByText("21/09/2026")).getAttribute("datetime")).toBe("2026-09-21");
     await user.click(within(dialog).getByRole("button", { name: "Confirmar pedido" }));
     expect(api.calls.some((call) => call.path === "/pedidos/confirmar/21" && call.method === "PUT")).toBe(true);
     await user.click(screen.getByRole("link", { name: "Devoluções", exact: true }));
     await screen.findByRole("heading", { name: "Devoluções" });
+  });
+
+  it("busca pelo vendedor ou número em qualquer data e reaplica o período com a busca vazia", async () => {
+    const { api, user } = setup("/pedidos");
+    const search = await screen.findByRole("searchbox", { name: "Nome do vendedor ou número do pedido" });
+    const period = screen.getByLabelText("Período");
+
+    await user.selectOptions(period, "personalizado");
+    await user.type(screen.getByLabelText("De"), "2026-10-01");
+    await user.click(screen.getByRole("button", { name: "Buscar" }));
+    await screen.findByText("Nenhum pedido encontrado neste período.");
+    await user.type(search, " ana ");
+    expect(period.disabled).toBe(true);
+    await user.click(screen.getByRole("button", { name: "Buscar" }));
+    await screen.findByText("Ana Vendas");
+    expect(api.calls.some((call) =>
+      call.path === "/pedidos/pendentes" && call.query.get("q") === "ana" && !call.query.has("dataInicio")
+    )).toBe(true);
+
+    await user.click(screen.getByRole("button", { name: "Confirmados" }));
+    await screen.findByText("Nenhum pedido encontrado para esta busca.");
+    await user.clear(search);
+    await user.type(search, "#20{Enter}");
+    await screen.findByText("Bruno Vendas");
+    await user.click(screen.getByRole("button", { name: "Ver detalhes" }));
+    const dialog = await screen.findByRole("dialog", { name: "Pedido #20" });
+    expect(await within(dialog).findByText("20/09/2026")).toBeTruthy();
+    await user.click(within(dialog).getByText("Fechar"));
+    await user.clear(search);
+    expect(period.disabled).toBe(false);
+    await user.type(search, "{Enter}");
+    await screen.findByText("Nenhum pedido encontrado neste período.");
   });
 
   it("cancela pedidos pendentes em lote", async () => {
